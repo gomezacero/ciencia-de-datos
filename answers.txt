@@ -1,0 +1,58 @@
+RESPUESTAS TÉCNICAS - APLICACIÓN DE DETECCIÓN DE POSE
+========================================================
+
+1. MediaPipe: ¿Cómo detecta los landmarks corporales? ¿Qué devuelve y qué tipo de confianza/visibilidad incluye?
+---------------------------------------------------------------------------------------------------------------
+
+MediaPipe utiliza un pipeline de ML en dos etapas: primero, un detector de persona localiza la región de interés (BlazePose Detector), 
+y luego un modelo de regresión más preciso predice 33 landmarks en 3D dentro de esa región. Estos landmarks están normalizados entre 0 y 1 
+respecto al tamaño del frame. Cada landmark devuelve cuatro valores: x, y, z (profundidad relativa) y visibility (probabilidad de que el 
+punto sea visible y no esté ocluido). MediaPipe también proporciona un score de confianza general para toda la detección. La arquitectura 
+BlazePose está optimizada para inferencia en tiempo real, logrando alta precisión incluso en dispositivos móviles mediante el uso de 
+convoluciones depth-wise y skip connections.
+
+
+2. Matemáticas del ángulo: ¿Cómo calculaste el ángulo de codo y por qué es correcto usar productos punto/arccos?
+-----------------------------------------------------------------------------------------------------------------
+
+El ángulo del codo se calcula encontrando el ángulo entre dos vectores: hombro→codo (ba) y muñeca→codo (bc). Usando el producto punto, 
+sabemos que a·b = |a||b|cos(θ), por lo que θ = arccos((a·b)/(|a||b|)). Este método es geométricamente correcto porque el producto punto 
+captura la proyección de un vector sobre otro, lo cual está directamente relacionado con el coseno del ángulo entre ellos. Usamos np.clip 
+para asegurar que el valor esté en [-1, 1] antes de aplicar arccos, evitando errores numéricos por imprecisiones de punto flotante. 
+Este método es robusto, independiente de la escala de los vectores, y proporciona el ángulo interior correcto sin ambigüedad de signo.
+
+
+3. Ratio horizontal: ¿Qué es la "ratio horizontal normalizada" y por qué ayuda a distinguir brazo extendido de brazo pegado al cuerpo?
+--------------------------------------------------------------------------------------------------------------------------------------
+
+La ratio horizontal normalizada es el cociente entre la distancia horizontal (en X) desde hombro a muñeca y la longitud total del brazo 
+(suma de distancias hombro-codo y codo-muñeca). Un brazo completamente extendido hacia el lado tiene ratio ~1.0, mientras que un brazo 
+pegado al cuerpo verticalmente tiene ratio ~0.0. Esta métrica es crucial porque el ángulo de codo por sí solo puede ser 180° tanto en un 
+brazo extendido lateralmente como en uno vertical. La normalización por longitud de brazo hace la medida invariante a la escala y distancia 
+de la cámara. Usando un umbral de 0.55, podemos distinguir confiablemente extensiones laterales de otras configuraciones con codo recto.
+
+
+4. Anti-ruido: ¿Qué técnicas implementaste para reducir ruido y parpadeos? Explica smoothing y/o histeresis y por qué funcionan.
+---------------------------------------------------------------------------------------------------------------------------------
+
+Implementé dos técnicas complementarias: (1) Suavizado exponencial con α=0.3, donde cada valor nuevo se combina con la historia: 
+valor_t = α·nuevo + (1-α)·valor_t-1. Esto actúa como filtro pasa-bajos que atenúa fluctuaciones de alta frecuencia (ruido) mientras 
+preserva cambios graduales legítimos. (2) Histeresis mediante confirmación por frames consecutivos (CONFIRM_FRAMES=3): un estado solo 
+se acepta tras detectarse consistentemente durante 3 frames. Esto previene transiciones espurias por detecciones momentáneas erróneas. 
+Ambas técnicas explotan coherencia temporal: los movimientos reales son suaves y sostenidos, mientras el ruido es aleatorio e instantáneo. 
+La combinación reduce latencia percibida (~100ms @ 30fps) mientras elimina prácticamente todo parpadeo visual.
+
+
+5. Limitaciones: Menciona dos limitaciones del enfoque (ej: oclusión, iluminación, ángulo de cámara) y propone una mejora concreta.
+-----------------------------------------------------------------------------------------------------------------------------------
+
+LIMITACIÓN 1: Oclusión parcial de brazos (ej: persona de perfil, auto-oclusión al cruzar brazos). MediaPipe pierde tracking o interpola 
+landmarks incorrectamente cuando las extremidades se ocultan mutuamente o salen del encuadre. MEJORA: Implementar múltiples cámaras con 
+triangulación 3D, o usar el landmark visibility score para detectar oclusiones y activar un modo de predicción temporal (filtro de Kalman) 
+que estime posiciones basándose en velocidad y aceleración recientes hasta recuperar visibilidad.
+
+LIMITACIÓN 2: Sensibilidad a ángulo de cámara. Si la cámara está muy lateral o cenital, los landmarks de profundidad (z) son poco confiables 
+y las ratios horizontales se distorsionan por perspectiva. MEJORA: Añadir fase de calibración donde el usuario realice poses conocidas desde 
+varios ángulos, permitiendo calcular una matriz de transformación de perspectiva. Alternativamente, usar los landmarks de cadera y hombros 
+para estimar orientación corporal 3D y aplicar correcciones de perspectiva dinámicas a todos los cálculos angulares.
+
